@@ -2,6 +2,8 @@
 
 The student registration form is in index.html. Netlify Functions validate submissions and write them to the private School Students worksheet in the configured spreadsheet. The form displays its thank-you receipt only after Google Sheets confirms the save.
 
+The Future Professionals Scholarship application is available at `/scholarship`. It records the fields and declaration from the trust's application form in a separate private `Scholarship Applications` worksheet. The scholarship worksheet and its headers are created automatically on the first valid application; scholarship entries are not mixed with School Students.
+
 Default spreadsheet:
 Configured in Netlify through the `GOOGLE_SHEET_ID` environment variable.
 
@@ -36,6 +38,8 @@ The migration removes only these exact obsolete columns from the previous first 
 Other legacy columns and historical rows are preserved.
 
 The student worksheet columns are: Timestamp, Student Name, School Name, District, Class / Grade, Parent / Guardian Name, Parent / Guardian Phone, Parent / Guardian Email, Course / Area of Interest, Message, Civil Service Exam Preparation, and Record ID.
+
+The scholarship worksheet columns capture the applicant's contact details, residential address and district, Class 10 and Class 12 years/boards/marks, preferred course, current Class 12 school, declaration acceptance, and record ID.
 
 ## Run locally and deploy
 

@@ -4,3 +4,8 @@
 
 [functions]
   node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/scholarship"
+  to = "/scholarship.html"
+  status = 200
