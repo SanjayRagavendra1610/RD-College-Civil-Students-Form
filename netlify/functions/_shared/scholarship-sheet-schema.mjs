@@ -1,5 +1,9 @@
 export const SCHOLARSHIP_SHEET_TITLE = "Scholarship Applications";
 
+export function getScholarshipSpreadsheetId() {
+  return String(process.env.GOOGLE_SCHOLARSHIP_SHEET_ID || "").trim();
+}
+
 export const SCHOLARSHIP_SHEET_HEADERS = [
   "Timestamp",
   "Record ID",

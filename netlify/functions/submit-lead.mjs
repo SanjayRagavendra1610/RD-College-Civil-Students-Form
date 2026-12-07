@@ -1,17 +1,28 @@
 import { google } from "googleapis";
 import { ensureStudentSheet, SPREADSHEET_ID, STUDENT_SHEET_HEADERS } from "./_shared/lead-sheet-schema.mjs";
-import { allowedOrigins } from "./_shared/admin-auth.mjs";
+import {
+  checkRateLimit,
+  getRequestOrigin,
+  isAllowedOrigin,
+  optionsResponse,
+  parseJsonBody,
+  response,
+  validPhone,
+} from "./_shared/admin-auth.mjs";
 
-const REQUIRED_FIELDS = [
-  "studentName",
-  "schoolName",
-  "district",
-  "className",
-  "parentName",
-  "parentPhone",
-  "interest",
-  "civilServiceInterested",
-];
+const SUBMIT_LIMIT = 20;
+const SUBMIT_WINDOW_MS = 15 * 60 * 1000;
+
+const REQUIRED_FIELD_LIMITS = {
+  studentName: 500,
+  schoolName: 500,
+  district: 100,
+  className: 100,
+  parentName: 500,
+  parentPhone: 30,
+  interest: 1000,
+  civilServiceInterested: 10,
+};
 
 const TAMIL_NADU_DISTRICTS = new Set([
   "Ariyalur", "Chengalpattu", "Chennai", "Coimbatore", "Cuddalore", "Dharmapuri",
@@ -23,87 +34,75 @@ const TAMIL_NADU_DISTRICTS = new Set([
   "Viluppuram", "Virudhunagar",
 ]);
 
-function json(statusCode, body, origin = "") {
-  return {
-    statusCode,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      ...(origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {}),
-    },
-    body: JSON.stringify(body),
-  };
-}
-
 export async function handler(event) {
-  const origin = event.headers?.origin || event.headers?.Origin || "";
-  const origins = allowedOrigins();
-  const allowedOrigin = origin && origins.has(origin) ? origin : [...origins][0];
+  const origin = getRequestOrigin(event);
+  if (event.httpMethod === "OPTIONS") return optionsResponse(event, "POST", "Content-Type");
+  if (event.httpMethod !== "POST") return response(405, { success: false, error: "Method not allowed." }, origin);
+  if (!isAllowedOrigin(event)) return response(403, { success: false, error: "Origin not allowed." });
 
-  if (event.httpMethod === "OPTIONS") {
-    if (origin && !origins.has(origin)) return json(403, { success: false, error: "Origin not allowed." });
-    return {
-      statusCode: 204,
-      headers: {
-        "Access-Control-Allow-Origin": allowedOrigin,
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-        "Access-Control-Max-Age": "86400",
-        Vary: "Origin",
-      },
-      body: "",
-    };
+  const rate = checkRateLimit(event, "submit-lead", SUBMIT_LIMIT, SUBMIT_WINDOW_MS);
+  if (!rate.allowed) {
+    return response(
+      429,
+      { success: false, error: "Too many submissions. Please wait a few minutes and try again." },
+      origin,
+      { "Retry-After": String(rate.retryAfterSeconds) },
+    );
   }
-  if (event.httpMethod !== "POST") {
-    return json(405, { success: false, error: "Method not allowed." }, origin && origins.has(origin) ? origin : "");
-  }
-  if (origin && !origins.has(origin)) return json(403, { success: false, error: "Origin not allowed." });
 
   try {
     if (!process.env.GOOGLE_SERVICE_ACCOUNT_JSON || !SPREADSHEET_ID) {
       console.error("Missing Google Sheets service account credentials or spreadsheet ID.");
-      return json(503, {
+      return response(503, {
         success: false,
         code: "SHEETS_NOT_CONFIGURED",
         error: "Registration is temporarily unavailable. Please contact the organizer to configure Google Sheets access.",
       }, origin);
     }
 
-    const payload = JSON.parse(event.body || "{}");
-    for (const field of REQUIRED_FIELDS) {
+    const parsed = parseJsonBody(event, 32768);
+    if (!parsed.ok) return response(parsed.status, { success: false, error: parsed.error }, origin);
+    const payload = parsed.data;
+
+    if (String(payload.companyWebsite || "").trim()) {
+      return response(400, { success: false, error: "Invalid submission." }, origin);
+    }
+
+    for (const [field, maxLen] of Object.entries(REQUIRED_FIELD_LIMITS)) {
       if (typeof payload[field] !== "string" || !payload[field].trim()) {
-        return json(400, { success: false, error: `Missing or invalid field: ${field}` }, origin);
+        return response(400, { success: false, error: `Missing or invalid field: ${field}` }, origin);
       }
-      if (payload[field].length > 5000) {
-        return json(400, { success: false, error: `Field is too long: ${field}` }, origin);
+      if (payload[field].length > maxLen) {
+        return response(400, { success: false, error: `Field is too long: ${field}` }, origin);
       }
     }
     if (!TAMIL_NADU_DISTRICTS.has(payload.district.trim())) {
-      return json(400, { success: false, error: "Select a valid Tamil Nadu district." }, origin);
+      return response(400, { success: false, error: "Select a valid Tamil Nadu district." }, origin);
+    }
+    if (!validPhone(payload.parentPhone)) {
+      return response(400, { success: false, error: "Enter a valid parent phone number." }, origin);
     }
     if (!["Yes", "No"].includes(payload.civilServiceInterested)) {
-      return json(400, { success: false, error: "Choose Yes or No for Civil Service Exam Preparation." }, origin);
+      return response(400, { success: false, error: "Choose Yes or No for Civil Service Exam Preparation." }, origin);
     }
 
+    if (typeof payload.parentEmail !== "undefined" && typeof payload.parentEmail !== "string") {
+      return response(400, { success: false, error: "Invalid parent email." }, origin);
+    }
     const parentEmail = String(payload.parentEmail || "").trim();
     if (parentEmail.length > 320 || (parentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parentEmail))) {
-      return json(400, { success: false, error: "Enter a valid parent email address." }, origin);
+      return response(400, { success: false, error: "Enter a valid parent email address." }, origin);
     }
-    if (typeof payload.parentEmail !== "undefined" && typeof payload.parentEmail !== "string") {
-      return json(400, { success: false, error: "Invalid parent email." }, origin);
+    if (typeof payload.message !== "undefined" && typeof payload.message !== "string") {
+      return response(400, { success: false, error: "Invalid field: message" }, origin);
     }
-    for (const field of ["message"]) {
-      if (typeof payload[field] !== "undefined" && typeof payload[field] !== "string") {
-        return json(400, { success: false, error: `Invalid field: ${field}` }, origin);
-      }
-      if (String(payload[field] || "").length > 5000) {
-        return json(400, { success: false, error: "Message is too long." }, origin);
-      }
+    if (String(payload.message || "").length > 5000) {
+      return response(400, { success: false, error: "Message is too long." }, origin);
     }
 
     const recordId = String(payload.id || "");
-    if (!recordId || recordId.length > 150) {
-      return json(400, { success: false, error: "Missing or invalid submission ID." }, origin);
+    if (!/^[a-zA-Z0-9_-]{12,150}$/.test(recordId)) {
+      return response(400, { success: false, error: "Missing or invalid submission ID." }, origin);
     }
 
     const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
@@ -126,11 +125,11 @@ export async function handler(event) {
       range: `'${sheetTitle}'!L2:L`,
     });
     if ((existingIds.data.values || []).some((row) => String(row[0] || "") === recordId)) {
-      return json(200, { success: true, duplicate: true }, origin);
+      return response(200, { success: true, duplicate: true }, origin);
     }
 
     const values = [
-      payload.submittedAt || new Date().toISOString(),
+      new Date().toISOString(),
       payload.studentName.trim(),
       payload.schoolName.trim(),
       payload.district.trim(),
@@ -152,18 +151,18 @@ export async function handler(event) {
       insertDataOption: "INSERT_ROWS",
       requestBody: { values: [values] },
     });
-    return json(200, { success: true }, origin);
+    return response(200, { success: true }, origin);
   } catch (error) {
     // Keep permission details out of logs and return an actionable public message.
     console.error("submit-lead failed", { status: error?.response?.status || 500 });
     const googleError = error?.response?.data?.error;
     if (error?.response?.status === 403 && googleError?.message === "The caller does not have permission") {
-      return json(503, {
+      return response(503, {
         success: false,
         code: "SHEET_ACCESS_DENIED",
         error: "Registration is temporarily unavailable because Google Sheet access has not been granted. Please contact the organizer.",
       }, origin);
     }
-    return json(500, { success: false, error: "Could not save to Google Sheets. Please try again." }, origin);
+    return response(500, { success: false, error: "Could not save to Google Sheets. Please try again." }, origin);
   }
 }

@@ -196,7 +196,7 @@
                 <div class="px-5 py-5 bg-rdnavy text-rdlight border-b-2 border-rdgold flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div class="flex flex-col sm:flex-row sm:items-center gap-3.5 w-full">
                         <div class="w-full max-w-[340px] sm:w-[300px] aspect-[1136/472] rounded-lg bg-white border-[1.5px] border-rdgold shadow-md flex items-center justify-center p-1 overflow-hidden shrink-0">
-                            <img id="headerLogoImg" src="assets/rdccps-logo.png" alt="RD College of Commerce and Professional Studies logo" class="w-full h-full object-contain">
+                            <img id="headerLogoImg" src="/assets/rdccps-logo.png" alt="RD College of Commerce and Professional Studies logo" class="w-full h-full object-contain">
                         </div>
                         <div class="text-center sm:text-left">
                             <span class="inline-block px-3 py-1 rounded-full bg-rdmaroon text-rdgold border border-rdgold text-xs sm:text-sm font-bold uppercase tracking-wide mb-1">
@@ -222,6 +222,7 @@
                 <!-- Fillable Form Body -->
                 <form id="studentRegistrationForm" class="p-5 sm:p-9 space-y-5 bg-rdlight">
                     <div id="formFeedback" class="hidden rounded-xl p-4 border-2"></div>
+                    <div class="hidden" aria-hidden="true"><label for="companyWebsite">Company website</label><input type="text" id="companyWebsite" name="companyWebsite" tabindex="-1" autocomplete="off"></div>
                     <div class="bg-white p-5 rounded-xl border-l-8 border-rdnavy shadow-sm ring-1 ring-rdnavy/10">
                         <label for="studentName" class="block text-sm sm:text-base font-bold text-rdnavy mb-2">1. Student Name / மாணவர் பெயர் <span class="text-rdmaroon">*</span></label>
                         <input type="text" id="studentName" name="studentName" maxlength="500" required placeholder="Enter student's full name / மாணவர் பெயர்" class="rd-input w-full rounded-lg px-4 py-3 text-sm sm:text-base font-medium">
@@ -1376,9 +1377,10 @@
             if (typeof BroadcastChannel !== 'undefined') {
                 syncChannel = new BroadcastChannel('rdccps_school_student_registration_2027_sync');
                 syncChannel.onmessage = function(ev) {
-                    if (ev.data && ev.data.type === 'NEW_SUBMISSION' && ev.data.entry) {
-                        mergeSubmissionEntry(ev.data.entry);
-                    } else if (ev.data && ev.data.type === 'DELETE_SUBMISSION' && ev.data.id) {
+                    if (!isAdminAuthenticated || !ev.data) return;
+                    if (ev.data.type === 'NEW_SUBMISSION_PING') {
+                        fetchAdminLeads();
+                    } else if (ev.data.type === 'DELETE_SUBMISSION' && ev.data.id) {
                         allSubmissions = allSubmissions.filter(s => s.id !== ev.data.id);
                         updateAdminStatsAndBadge();
                     }
@@ -1386,7 +1388,52 @@
             }
         } catch (e) {}
 
+        function scrubWindowNamePii() {
+            try {
+                if (window.name && window.name.startsWith('{')) {
+                    const wn = JSON.parse(window.name);
+                    if (wn && typeof wn === 'object' && ('rdccps_subs' in wn || 'rdccps_drive_cfg' in wn)) {
+                        delete wn.rdccps_subs;
+                        delete wn.rdccps_drive_cfg;
+                        window.name = Object.keys(wn).length ? JSON.stringify(wn) : '';
+                    }
+                }
+            } catch (e) {
+                try { window.name = ''; } catch (err) {}
+            }
+        }
+
+        function clearSensitiveSubmissionCaches() {
+            try { localStorage.removeItem(STORAGE_SUBMISSIONS_KEY); } catch (e) {}
+            try { sessionStorage.removeItem(STORAGE_SUBMISSIONS_KEY); } catch (e) {}
+            scrubWindowNamePii();
+        }
+
+        function clearAdminSessionData() {
+            isAdminAuthenticated = false;
+            adminSessionToken = '';
+            allSubmissions = [];
+            lastSubmittedRecord = null;
+            try { sessionStorage.removeItem('rdccps_admin_auth_session'); } catch (err) {}
+            clearSensitiveSubmissionCaches();
+            const sheetLink = document.getElementById('openConnectedSheetBtn');
+            if (sheetLink) sheetLink.setAttribute('href', '#');
+            const tbody = document.getElementById('submissionsTableBody');
+            if (tbody) tbody.innerHTML = '';
+        }
+
+        function isSafeHttpUrl(value) {
+            if (typeof value !== 'string' || !value.trim()) return false;
+            try {
+                const parsed = new URL(value.trim());
+                return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+            } catch (e) {
+                return false;
+            }
+        }
+
         function mergeSubmissionEntry(entry) {
+            if (!isAdminAuthenticated) return;
             if (!entry || !entry.id || !entry.studentName) return;
             if (deletedSubmissionIds.has(String(entry.id))) return;
             const existingIdx = allSubmissions.findIndex(s => s.id === entry.id);
@@ -1396,45 +1443,16 @@
                 allSubmissions.unshift(entry);
             }
             allSubmissions.sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0));
-            persistSubmissionsLocally();
             updateAdminStatsAndBadge();
         }
         window.mergeSubmissionEntry = mergeSubmissionEntry;
 
         function reloadSubmissionsFromLocal() {
-            const sources = [];
-            try {
-                const rawLocal = localStorage.getItem(STORAGE_SUBMISSIONS_KEY);
-                if (rawLocal) sources.push(JSON.parse(rawLocal));
-            } catch (e) {}
-            try {
-                const rawSession = sessionStorage.getItem(STORAGE_SUBMISSIONS_KEY);
-                if (rawSession) sources.push(JSON.parse(rawSession));
-            } catch (e) {}
-            try {
-                if (window.name && window.name.startsWith('{')) {
-                    const wn = JSON.parse(window.name);
-                    if (wn && Array.isArray(wn.rdccps_subs)) {
-                        sources.push(wn.rdccps_subs);
-                    }
-                }
-            } catch (e) {}
-
-            sources.forEach(list => {
-                if (Array.isArray(list)) {
-                    list.forEach(item => {
-                        if (item && item.id && item.studentName && !deletedSubmissionIds.has(String(item.id))) {
-                            const idx = allSubmissions.findIndex(s => String(s.id) === String(item.id));
-                            if (idx >= 0) {
-                                allSubmissions[idx] = item;
-                            } else {
-                                allSubmissions.push(item);
-                            }
-                        }
-                    });
-                }
-            });
-            allSubmissions.sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0));
+            // Do not retain or hydrate student PII in browser storage or cross-origin window.name.
+            clearSensitiveSubmissionCaches();
+            if (!isAdminAuthenticated) {
+                allSubmissions = [];
+            }
             updateAdminStatsAndBadge();
         }
         window.reloadSubmissionsFromLocal = reloadSubmissionsFromLocal;
@@ -1448,9 +1466,9 @@
                 const result = await response.json().catch(() => ({}));
                 if (!response.ok || !result.success || !Array.isArray(result.rows)) {
                     if (response.status === 401) {
-                        adminSessionToken = '';
-                        isAdminAuthenticated = false;
+                        clearAdminSessionData();
                         updateAdminUIState();
+                        updateAdminStatsAndBadge();
                     }
                     throw new Error(result.error || 'Could not load saved responses.');
                 }
@@ -1464,7 +1482,10 @@
                 if (removedStaleTombstones) saveDeletedIds();
                 if (result.rows.length === 0) persistSubmissionsLocally();
                 const sheetLink = document.getElementById('openConnectedSheetBtn');
-                if (sheetLink && result.sheetUrl) sheetLink.href = result.sheetUrl;
+                if (sheetLink && typeof result.sheetUrl === 'string' && result.sheetUrl.startsWith('https://docs.google.com/spreadsheets/')) {
+                    sheetLink.href = result.sheetUrl;
+                    sheetLink.rel = 'noopener noreferrer';
+                }
                 renderSubmissionsTable();
                 updateAdminStatsAndBadge();
                 return true;
@@ -1629,10 +1650,9 @@
         };
 
         window.logoutAdmin = function() {
-            isAdminAuthenticated = false;
-            adminSessionToken = '';
-            try { sessionStorage.removeItem('rdccps_admin_auth_session'); } catch (err) {}
+            clearAdminSessionData();
             updateAdminUIState();
+            updateAdminStatsAndBadge();
         };
 
         // ---------------------------------------------------------
@@ -1661,8 +1681,10 @@
         function loadSavedCustomQrLink() {
             try {
                 const saved = localStorage.getItem(STORAGE_CUSTOM_QR_URL_KEY);
-                if (saved && saved.trim()) {
+                if (saved && isSafeHttpUrl(saved)) {
                     customQrLinkOverride = saved.trim();
+                } else if (saved) {
+                    localStorage.removeItem(STORAGE_CUSTOM_QR_URL_KEY);
                 }
             } catch (e) {}
             const urlInput = document.getElementById('qrUrlInput');
@@ -1693,9 +1715,14 @@
         window.onCustomQrInputChanged = function() {
             const urlInput = document.getElementById('qrUrlInput');
             if (!urlInput) return;
+            const rawVal = urlInput.value.trim();
+            if (rawVal && !isSafeHttpUrl(rawVal)) {
+                setLiveDriveSaveState('error', 'Enter a valid http:// or https:// URL');
+                return;
+            }
             setLiveDriveSaveState('saving', 'Saving QR link...');
             urlInput.dataset.autoGenerated = 'false';
-            customQrLinkOverride = urlInput.value.trim();
+            customQrLinkOverride = rawVal;
             try {
                 if (customQrLinkOverride) {
                     localStorage.setItem(STORAGE_CUSTOM_QR_URL_KEY, customQrLinkOverride);
@@ -1717,10 +1744,10 @@
             const urlInput = document.getElementById('qrUrlInput');
             if (!urlInput) return;
             const val = urlInput.value.trim();
-            if (!val) {
+            if (!isSafeHttpUrl(val)) {
                 const status = document.getElementById('qrCopyStatus');
                 if (status) {
-                    status.textContent = 'Please type or paste a valid URL to generate the QR code.';
+                    status.textContent = 'Please enter a valid http:// or https:// URL to generate the QR code.';
                     status.classList.remove('hidden');
                 }
                 return;
@@ -1768,6 +1795,10 @@
 
         window.openQrTargetLinkInNewTab = function() {
             const targetUrl = (document.getElementById('qrUrlInput')?.value || '').trim() || buildShareableFormUrlWithDriveSync();
+            if (!isSafeHttpUrl(targetUrl)) {
+                showFeedback('Only valid http:// or https:// links can be opened.', true);
+                return;
+            }
             window.open(targetUrl, '_blank', 'noopener,noreferrer');
         };
 
@@ -1892,7 +1923,7 @@
                 `${targetUrl}\n\n` +
                 `In case of Support Contact Us: +91 9787523888`
             );
-            window.open(`https://wa.me/?text=${msg}`, '_blank');
+            window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
         };
 
         // Download Complete Printable Event Poster with Campus Cover, Logo, QR & Support Number
@@ -2049,57 +2080,12 @@
         }
 
         function persistSubmissionsLocally() {
-            try {
-                localStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(allSubmissions));
-            } catch (err) {
-                console.warn('Unable to persist submissions to localStorage:', err);
-            }
-            try {
-                let wnObj = {};
-                if (window.name && window.name.startsWith('{')) {
-                    try { wnObj = JSON.parse(window.name); } catch (e) {}
-                }
-                wnObj.rdccps_subs = allSubmissions;
-                wnObj.rdccps_drive_cfg = {
-                    scriptUrl: googleScriptWebAppUrl || '',
-                    sheetViewUrl: googleSheetViewUrl || ''
-                };
-                window.name = JSON.stringify(wnObj);
-            } catch (err) {}
-            try {
-                sessionStorage.setItem(STORAGE_SUBMISSIONS_KEY, JSON.stringify(allSubmissions));
-            } catch (err) {}
+            // Student submissions stay in memory only for signed-in admins.
+            clearSensitiveSubmissionCaches();
         }
 
-        function persistDriveConfigEverywhere(scriptUrl, sheetViewUrl) {
-            const cfgObj = {
-                scriptUrl: scriptUrl || '',
-                sheetViewUrl: sheetViewUrl || '',
-                updatedAt: new Date().toISOString()
-            };
-            try {
-                localStorage.setItem(STORAGE_DRIVE_CONFIG_KEY, JSON.stringify(cfgObj));
-            } catch (e) {}
-            try {
-                sessionStorage.setItem(STORAGE_DRIVE_CONFIG_KEY, JSON.stringify(cfgObj));
-            } catch (e) {}
-            try {
-                let wnObj = {};
-                if (window.name && window.name.startsWith('{')) {
-                    try { wnObj = JSON.parse(window.name); } catch (e) {}
-                }
-                wnObj.rdccps_drive_cfg = cfgObj;
-                window.name = JSON.stringify(wnObj);
-            } catch (e) {}
-            if (syncChannel) {
-                try {
-                    syncChannel.postMessage({ type: 'DRIVE_CONFIG_UPDATED', cfg: cfgObj });
-                } catch (e) {}
-            }
-            if (typeof window.saveDriveConfigToCloud === 'function') {
-                window.saveDriveConfigToCloud(cfgObj);
-            }
-            pushConfigToGlobalCloudRelay();
+        function persistDriveConfigEverywhere() {
+            scrubWindowNamePii();
         }
 
         window.toggleDriveSetupModal = function(show) {
@@ -2167,7 +2153,7 @@
         window.copyCleanGoogleSitesEmbedCode=async function(){await copyTextToClipboard(`<iframe src="${window.location.origin}" title="RDCCPS Student Registration" width="100%" height="900" style="border:0"></iframe>`);showFeedback('Hosted student form embed code copied.',false);};
         window.copyGoogleSitesEmbedCode=window.copyCleanGoogleSitesEmbedCode;
         window.copyAppsScriptCode=function(){showFeedback('Apps Script is not used. Netlify saves responses to the School Students worksheet.',false);};
-        window.toggleDriveSetupModal=function(show){const modal=document.getElementById('driveSetupModal');if(modal){modal.classList.toggle('hidden',!show);modal.classList.toggle('flex',!!show);}};
+        window.toggleDriveSetupModal=function(show){if(show&&!isAdminAuthenticated){toggleAdminLoginModal(true);return;}const modal=document.getElementById('driveSetupModal');if(modal){modal.classList.toggle('hidden',!show);modal.classList.toggle('flex',!!show);}};
         window.saveGoogleDriveConfig=function(){showFeedback('Google Sheets is connected through the Netlify Functions environment.',false);};
         function showDriveModalMessage(message,isError=false){showFeedback(message,isError);}
         function updateDriveUIStatus(){const pill=document.getElementById('driveStatusPill');if(pill)pill.textContent='Netlify + Google Sheets';}
@@ -2230,13 +2216,18 @@
         function showFeedback(message, isError = false) {
             const box = document.getElementById('formFeedback');
             box.classList.remove('hidden');
+            box.textContent = '';
+            const icon = document.createElement('i');
+            const span = document.createElement('span');
+            span.textContent = String(message ?? '');
             if (isError) {
                 box.className = 'rounded-xl p-4 border-2 border-rdgold bg-rdmaroon text-rdlight text-xs sm:text-sm font-semibold flex items-center gap-2';
-                box.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-rdgold text-lg"></i> <span>${message}</span>`;
+                icon.className = 'fa-solid fa-triangle-exclamation text-rdgold text-lg';
             } else {
                 box.className = 'rounded-xl p-4 border-2 border-rdnavy bg-rdgold/30 text-rdnavy text-xs sm:text-sm font-semibold flex items-center gap-2';
-                box.innerHTML = `<i class="fa-solid fa-circle-check text-rdnavy text-lg"></i> <span>${message}</span>`;
+                icon.className = 'fa-solid fa-circle-check text-rdnavy text-lg';
             }
+            box.append(icon, document.createTextNode(' '), span);
         }
 
         document.getElementById('studentRegistrationForm').addEventListener('submit',async function(event){
@@ -2248,7 +2239,8 @@
             submitBtn.disabled=true;submitBtn.innerHTML='<i class="fa-solid fa-spinner fa-spin text-rdgold"></i> <span>Saving... / சேமிக்கப்படுகிறது</span>';
             setLiveDriveSaveState('saving','Saving to Google Sheets...');
             record.targetAccount='rdccpscollege@gmail.com';record.submittedAt=new Date().toISOString();record.submittedReadable=new Date().toLocaleString('en-IN');
-            lastSubmittedRecord=record;const newEntry={id:(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('rdccps_'+Date.now()),...record};
+            const companyWebsite=(document.getElementById('companyWebsite')?.value||'').trim();
+            lastSubmittedRecord=record;const newEntry={id:(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('rdccps_'+Date.now()),companyWebsite,...record};
             try{
                 const response=await fetch('/.netlify/functions/submit-lead',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(newEntry)});
                 const result=await response.json().catch(()=>({}));
@@ -2262,8 +2254,8 @@
                     :'Your submission could not be saved. Please try again or contact RDCCPS support. / உங்கள் பதிவைச் சேமிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும் அல்லது RDCCPS ஆதரவைத் தொடர்புகொள்ளவும்.',true);
                 submitBtn.disabled=false;submitBtn.innerHTML='<i class="fa-solid fa-paper-plane text-rdgold"></i> <span>Submit / சமர்ப்பிக்கவும்</span>';return;
             }
-            mergeSubmissionEntry(newEntry);
-            if(syncChannel){try{syncChannel.postMessage({type:'NEW_SUBMISSION',entry:newEntry});}catch(error){}}
+            if(isAdminAuthenticated){mergeSubmissionEntry(newEntry);}
+            if(syncChannel){try{syncChannel.postMessage({type:'NEW_SUBMISSION_PING'});}catch(error){}}
             await pushStateToGlobalCloudRelay();
             try{localStorage.removeItem(STORAGE_FORM_DRAFT_KEY);}catch(error){}
             setLiveDriveSaveState('saved','Saved to Google Sheets');
@@ -2301,11 +2293,11 @@
         window.sendCurrentSubmissionEmail=function(){
             if(!lastSubmittedRecord)return;const r=lastSubmittedRecord;const subject=encodeURIComponent(`RDCCPS KUDIMAIPANIYATRUPADAI Student Registration - ${r.studentName}`);
             const body=encodeURIComponent(`RDCCPS SCHOOL STUDENT REGISTRATION\nStudent: ${r.studentName}\nSchool: ${r.schoolName}\nDistrict: ${r.district}\nClass / Grade: ${r.className}\nParent / Guardian: ${r.parentName}\nPhone: ${r.parentPhone}\nEmail: ${r.parentEmail||'Not provided'}\nInterest: ${r.interest}\nMessage: ${r.message||'None'}\nCivil Service Exam Preparation: ${r.civilServiceInterested}\nSubmitted: ${r.submittedReadable}`);
-            window.open(`mailto:rdccpscollege@gmail.com?subject=${subject}&body=${body}`,'_blank');
+            window.open(`mailto:rdccpscollege@gmail.com?subject=${subject}&body=${body}`,'_blank','noopener,noreferrer');
         };
         window.sendCurrentSubmissionWhatsApp=function(){
             if(!lastSubmittedRecord)return;const r=lastSubmittedRecord;const text=encodeURIComponent(`RDCCPS KUDIMAIPANIYATRUPADAI STUDENT REGISTRATION\nStudent: ${r.studentName}\nSchool: ${r.schoolName}\nDistrict: ${r.district}\nClass / Grade: ${r.className}\nParent / Guardian: ${r.parentName}\nPhone: ${r.parentPhone}\nEmail: ${r.parentEmail||'Not provided'}\nInterest: ${r.interest}\nMessage: ${r.message||'None'}\nCivil Service Exam Preparation: ${r.civilServiceInterested}\nSubmitted: ${r.submittedReadable}`);
-            window.open(`https://wa.me/919787523888?text=${text}`,'_blank');
+            window.open(`https://wa.me/919787523888?text=${text}`,'_blank','noopener,noreferrer');
         };
 
         // ---------------------------------------------------------
@@ -2316,17 +2308,24 @@
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function sanitizeTelHref(phone) {
+            return String(phone || '').replace(/[^0-9+() .-]/g, '');
         }
 
         function updateAdminStatsAndBadge(){
-            const total=allSubmissions.length,districts=new Set(allSubmissions.map(x=>String(x.district||'').trim()).filter(Boolean));
-            const yes=allSubmissions.filter(x=>x.civilServiceInterested==='Yes').length,no=allSubmissions.filter(x=>x.civilServiceInterested==='No').length;
+            const source=isAdminAuthenticated?allSubmissions:[];
+            const total=source.length,districts=new Set(source.map(x=>String(x.district||'').trim()).filter(Boolean));
+            const yes=source.filter(x=>x.civilServiceInterested==='Yes').length,no=source.filter(x=>x.civilServiceInterested==='No').length;
             const put=(id,value)=>{const el=document.getElementById(id);if(el)el.textContent=value;};
             put('navCountBadge',total);put('statTotal',total);put('statPersons',districts.size);put('statVeg',yes);put('statNonVeg',no);renderSubmissionsTable();
         }
         window.renderSubmissionsTable=function(){
             const tbody=document.getElementById('submissionsTableBody');if(!tbody)return;
+            if(!isAdminAuthenticated){tbody.innerHTML='';return;}
             const query=(document.getElementById('adminSearchInput')?.value||'').toLowerCase().trim();
             const keys=['studentName','schoolName','district','className','parentName','parentPhone','parentEmail','interest','message','civilServiceInterested'];
             const rows=allSubmissions.filter(x=>!query||keys.some(k=>String(x[k]||'').toLowerCase().includes(query)));
@@ -2334,12 +2333,19 @@
             tbody.innerHTML=rows.map((x,i)=>`<tr class="hover:bg-rdgold/15 transition">
                 <td class="py-3 px-4 font-bold text-rdnavy">${i+1}</td><td class="py-3 px-4 font-bold text-rdnavy">${escapeHtml(x.studentName)}</td>
                 <td class="py-3 px-4">${escapeHtml(x.schoolName)}</td><td class="py-3 px-4">${escapeHtml(x.district)}</td><td class="py-3 px-4">${escapeHtml(x.className)}</td>
-                <td class="py-3 px-4">${escapeHtml(x.parentName)}</td><td class="py-3 px-4 whitespace-nowrap"><a href="tel:${escapeHtml(x.parentPhone)}">${escapeHtml(x.parentPhone)}</a></td>
+                <td class="py-3 px-4">${escapeHtml(x.parentName)}</td><td class="py-3 px-4 whitespace-nowrap"><a href="tel:${escapeHtml(sanitizeTelHref(x.parentPhone))}">${escapeHtml(x.parentPhone)}</a></td>
                 <td class="py-3 px-4">${escapeHtml(x.parentEmail||'')}</td><td class="py-3 px-4">${escapeHtml(x.interest)}</td><td class="py-3 px-4">${escapeHtml(x.message||'')}</td>
                 <td class="py-3 px-4 text-center">${escapeHtml(x.civilServiceInterested)}</td>
-                <td class="py-3 px-4 text-center whitespace-nowrap"><button type="button" onclick="deleteSubmission('${escapeHtml(x.id)}')" title="Delete student registration" class="px-3 py-1.5 rounded-lg bg-rdmaroon text-rdgold border border-rdgold text-xs font-bold"><i class="fa-solid fa-trash-can"></i> Delete</button></td>
+                <td class="py-3 px-4 text-center whitespace-nowrap"><button type="button" data-delete-id="${escapeHtml(x.id)}" title="Delete student registration" class="px-3 py-1.5 rounded-lg bg-rdmaroon text-rdgold border border-rdgold text-xs font-bold"><i class="fa-solid fa-trash-can"></i> Delete</button></td>
             </tr>`).join('');
         };
+
+        document.getElementById('submissionsTableBody')?.addEventListener('click', function(ev) {
+            const btn = ev.target.closest('button[data-delete-id]');
+            if (btn && isAdminAuthenticated) {
+                window.deleteSubmission(btn.getAttribute('data-delete-id'));
+            }
+        });
 
         window.deleteSubmission = function(id) {
             if (!isAdminAuthenticated) {
@@ -2465,7 +2471,7 @@
             if(!isAdminAuthenticated)return;
             if(!allSubmissions.length){showFeedback('No student registrations available to export yet.',true);switchTab('form');return;}
             const headers=['S.No','Student Name','School Name','District','Class / Grade','Parent / Guardian Name','Parent / Guardian Phone','Parent / Guardian Email','Course / Area of Interest','Message','Civil Service Exam Preparation','Submitted Timestamp'];
-            const quote=value=>`"${String(value??'').replace(/"/g,'""')}"`;
+            const quote=value=>{const str=String(value??'');const safe=/^[\t\r ]*[=+\-@]/.test(str)?`'${str}`:str;return `"${safe.replace(/"/g,'""')}"`;};
             const rows=allSubmissions.map((x,i)=>[i+1,x.studentName,x.schoolName,x.district,x.className,x.parentName,x.parentPhone,x.parentEmail,x.interest,x.message,x.civilServiceInterested,x.submittedReadable].map(quote));
             const url=URL.createObjectURL(new Blob([[headers.map(quote).join(','),...rows.map(r=>r.join(','))].join('\n')],{type:'text/csv;charset=utf-8;'}));
             const a=document.createElement('a');a.href=url;a.download='RDCCPS_School_Student_Registrations.csv';a.click();URL.revokeObjectURL(url);
@@ -2475,7 +2481,7 @@
             const subject=encodeURIComponent(`RDCCPS Student Registrations Summary (${allSubmissions.length})`);
             const lines=allSubmissions.map((x,i)=>`${i+1}. ${x.studentName} | School: ${x.schoolName} | District: ${x.district} | Class: ${x.className} | Parent: ${x.parentName} | Phone: ${x.parentPhone} | Email: ${x.parentEmail||'Not provided'} | Interest: ${x.interest} | Civil Service Preparation: ${x.civilServiceInterested} | Message: ${x.message||'None'}`).join('\n');
             const body=encodeURIComponent(`RDCCPS SCHOOL STUDENT REGISTRATIONS\nTarget account: rdccpscollege@gmail.com\nTotal submissions: ${allSubmissions.length}\n\n${lines||'No student registrations yet.'}`);
-            window.open(`mailto:rdccpscollege@gmail.com?subject=${subject}&body=${body}`,'_blank');
+            window.open(`mailto:rdccpscollege@gmail.com?subject=${subject}&body=${body}`,'_blank','noopener,noreferrer');
         };
 
         // ---------------------------------------------------------
@@ -2524,120 +2530,6 @@
         });
 
         window.addEventListener('DOMContentLoaded', initFirebasePortal);
-    </script>
-
-    <!-- ==========================================
-         REAL-TIME CLOUD FIRESTORE SYNC FOR RESPONSES
-         Ensures responses submitted on any device/QR scan
-         appear immediately in the Admin Portal
-         ========================================== -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'rdccps-school-student-registration-2027-2028';
-        let db = null;
-        let auth = null;
-        let currentUser = null;
-
-        async function initCloudSync() {
-            if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
-            try {
-                const firebaseConfig = JSON.parse(__firebase_config);
-                const app = initializeApp(firebaseConfig);
-                auth = getAuth(app);
-                db = getFirestore(app);
-
-                // RULE 3: Authenticate before any Firestore operation
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-
-                onAuthStateChanged(auth, (user) => {
-                    currentUser = user;
-                    if (!user) return;
-
-                    // Also sync the admin's Google Sheets Web App URL across all devices automatically
-                    const configDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'portal_settings', 'drive_config');
-                    onSnapshot(
-                        configDocRef,
-                        (docSnap) => {
-                            if (docSnap.exists()) {
-                                const cfg = docSnap.data();
-                                const hadUrlBefore = !!googleScriptWebAppUrl;
-                                if (cfg.scriptUrl && typeof sanitizeScriptUrl === 'function') {
-                                    googleScriptWebAppUrl = sanitizeScriptUrl(cfg.scriptUrl);
-                                }
-                                if (cfg.sheetViewUrl) {
-                                    googleSheetViewUrl = cfg.sheetViewUrl;
-                                }
-                                if (cfg.scriptUrl || cfg.sheetViewUrl) {
-                                    try {
-                                        localStorage.setItem(STORAGE_DRIVE_CONFIG_KEY, JSON.stringify({
-                                            scriptUrl: googleScriptWebAppUrl,
-                                            sheetViewUrl: googleSheetViewUrl,
-                                            updatedAt: cfg.updatedAt || new Date().toISOString()
-                                        }));
-                                    } catch (e) {}
-                                }
-                                if (cfg.logoDataUrl && typeof applyBrandingImages === 'function') {
-                                    currentLogoDataUrl = cfg.logoDataUrl;
-                                    applyBrandingImages();
-                                }
-                                if (typeof cfg.customQrUrl === 'string' && cfg.customQrUrl.trim()) {
-                                    customQrLinkOverride = cfg.customQrUrl.trim();
-                                    const urlInput = document.getElementById('qrUrlInput');
-                                    if (urlInput) {
-                                        urlInput.value = customQrLinkOverride;
-                                        urlInput.dataset.autoGenerated = 'false';
-                                    }
-                                    if (typeof updateQrModeBadge === 'function') updateQrModeBadge();
-                                }
-                                if (typeof updateDriveUIStatus === 'function') updateDriveUIStatus();
-                                if (typeof window.renderCustomQRCode === 'function') window.renderCustomQRCode();
-                                if (typeof setLiveDriveSaveState === 'function') setLiveDriveSaveState('saved', 'Ready for registration');
-                                if (googleScriptWebAppUrl && !hadUrlBefore && typeof window.fetchFromGoogleSheet === 'function') {
-                                    window.fetchFromGoogleSheet(true);
-                                }
-                            }
-                        },
-                        (err) => {}
-                    );
-                });
-
-                window.saveBrandingToFirestore = async function(brandingObj) {
-                    if (!db || !auth?.currentUser) return;
-                    try {
-                        const configDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'portal_settings', 'drive_config');
-                        await setDoc(configDocRef, { ...brandingObj, updatedAt: new Date().toISOString() }, { merge: true });
-                    } catch (err) {}
-                };
-
-                window.saveDriveConfigToCloud = async function(cfg) {
-                    if (!db || !auth?.currentUser) return;
-                    try {
-                        const configDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'portal_settings', 'drive_config');
-                        await setDoc(configDocRef, { ...cfg, customQrUrl: customQrLinkOverride || "", updatedAt: new Date().toISOString() }, { merge: true });
-                    } catch (err) {}
-                };
-
-                window.saveCustomQrUrlToCloud = async function(customUrl) {
-                    if (!db || !auth?.currentUser) return;
-                    try {
-                        const configDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'portal_settings', 'drive_config');
-                        await setDoc(configDocRef, { customQrUrl: customUrl || "", updatedAt: new Date().toISOString() }, { merge: true });
-                    } catch (err) {}
-                };
-
-            } catch (err) {
-                console.warn('Cloud sync unavailable in this frame, using multi-layer local storage:', err?.message || err);
-            }
-        }
-
-        initCloudSync();
     </script>
 </body>
 </html>
