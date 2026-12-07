@@ -9,6 +9,22 @@
   node_bundler = "esbuild"
 
 [[redirects]]
+  from = "/"
+  to = "/scholarship.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/apply/"
+  to = "/apply"
+  status = 301
+
+[[redirects]]
+  from = "/apply"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
   from = "/scholarship/"
   to = "/scholarship"
   status = 301
