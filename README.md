@@ -2,7 +2,7 @@
 
 The student registration form is in `public/index.html` and is available at `/apply`. Netlify Functions validate submissions and write them to the private School Students worksheet in the configured spreadsheet. The form displays its thank-you receipt only after Google Sheets confirms the save.
 
-The Future Professionals Scholarship information page is available at the site root (`/`) and at `/scholarship`. Applicants can open the separate form at `/scholarship/apply`. It records the fields and declaration from the trust's application form in a separate private spreadsheet configured via `GOOGLE_SCHOLARSHIP_SHEET_ID` (inside its `Scholarship Applications` worksheet). The worksheet and its headers are created automatically on the first valid application; scholarship entries are not mixed with School Students.
+The Future Professionals Scholarship application is available at the site root (`/`) and at `/scholarship`. It records the fields and declaration from the trust's application form in a separate private spreadsheet configured via `GOOGLE_SCHOLARSHIP_SHEET_ID` (inside its `Scholarship Applications` worksheet). The worksheet and its headers are created automatically on the first valid application; scholarship entries are not mixed with School Students.
 
 Default spreadsheets:
 - Student registration: configured in Netlify through `GOOGLE_SHEET_ID`.

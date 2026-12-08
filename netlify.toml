@@ -20,11 +20,6 @@
   status = 200
 
 [[redirects]]
-  from = "/scholarship/apply"
-  to = "/scholarship-application.html"
-  status = 200
-
-[[redirects]]
   from = "/scholarship/"
   to = "/scholarship"
   status = 301
